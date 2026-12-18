@@ -1,0 +1,2 @@
+# set -Eeuo pipefail staat in scripts/lib/common.sh: een mislukte cd stopt het script al.
+disable=SC2164

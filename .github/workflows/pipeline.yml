@@ -1,0 +1,168 @@
+# Werfboek – hoofdpipeline
+#   Pull request: alles bouwen en testen (unit, integratie, architectuur, frontend, e2e, scripts)
+#                 + SonarQube Cloud quality gate
+#   Push op main: dezelfde tests + SonarQube Cloud + images bouwen/scannen (naar GHCR)
+#                 + automatisch uitrollen naar test + rooktests op test
+#
+# Alles draait op GitHub-runners (gratis voor een publieke repository).
+# Uitrollen gaat via Tailscale + SSH naar de VM: geen eigen runners, geen open poorten.
+
+name: pipeline
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+  CI: "true"
+
+jobs:
+  scripts:
+    name: Scripts (syntax + shellcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/test.sh scripts
+
+  backend:
+    name: Backend (build, unit, architectuur, integratie)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: backend/global.json
+      - run: ./scripts/test.sh backend
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: backend-testresultaten
+          path: artifacts/
+          retention-days: 14
+
+  frontend:
+    name: Frontend (lint, types, unit, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: ./scripts/test.sh frontend
+      - run: npm --prefix frontend run build
+
+  e2e:
+    name: End-to-end (volledige stack + Playwright)
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: E2E-tests
+        env:
+          WB_HOUD_STACK: "1"
+        run: ./scripts/test.sh e2e
+      - name: API-types gelijk met de backend?
+        run: ./scripts/gen-api.sh --check
+      - name: Stack opruimen
+        if: always()
+        env:
+          WB_JA: "1"
+        run: ./scripts/dev.sh reset
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-rapport
+          path: artifacts/playwright-report/
+          retention-days: 14
+
+  sonar:
+    name: SonarQube (quality gate)
+    # Pull requests uit forks en van Dependabot krijgen geen secrets; die slaan Sonar over.
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # volledige geschiedenis: nodig voor "nieuwe code" in Sonar
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: backend/global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: ./scripts/sonar.sh
+        env:
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  images:
+    name: Images bouwen, scannen (Trivy) en pushen
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [scripts, e2e, sonar]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: tag
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - run: ./scripts/build-images.sh "${{ steps.tag.outputs.tag }}" --scan --push
+
+  deploy-test:
+    name: Uitrollen naar test
+    needs: [images]
+    runs-on: ubuntu-latest
+    concurrency: deploy-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: deploy.sh test (op de test-VM, via SSH)
+        run: ./scripts/remote.sh werfboek-test deploy "$GITHUB_SHA" test "${{ needs.images.outputs.tag }}"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: SSH-tunnel naar de web-poort van test
+        run: ./scripts/remote.sh werfboek-test tunnel 8080
+      - name: Playwright-rooktests (@smoke) tegen test
+        env:
+          E2E_SMOKE: "1"
+        run: ./scripts/test.sh e2e http://127.0.0.1:8080

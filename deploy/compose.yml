@@ -1,0 +1,112 @@
+# Werfboek – één compose-bestand voor test en prod (dev voegt compose.dev.yml toe).
+# Wordt gestart door scripts/deploy.sh; zie docs/ARCHITECTUUR.md §6 en §8.
+#
+# Variabelen komen uit /opt/werfboek/.env (zie deploy/env/server.env.example).
+# WERFBOEK_VERSIE wordt door deploy.sh gezet: commit-sha op test, vX.Y.Z op prod.
+
+x-backend-env: &backend-env
+  WERFBOEK_OMGEVING: ${WERFBOEK_OMGEVING:?}
+  WERFBOEK_VERSIE: ${WERFBOEK_VERSIE:?}
+  ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Production}
+  ConnectionStrings__Werfboek: "Host=postgres;Database=werfboek;Username=werfboek_app;Password=${DB_APP_PASSWORD:?}"
+  App__PubliekeUrl: ${PUBLIC_URL:?}
+  App__PlatformBeheerderEmail: ${PLATFORM_ADMIN_EMAIL:-}
+  Bestanden__Pad: /data/bestanden
+  Claude__ApiKey: ${ANTHROPIC_API_KEY:-}
+  Claude__ScanModel: ${SCAN_MODEL:-claude-sonnet-5-5}
+  Limieten__ScansPerOrganisatiePerMaand: ${SCANS_PER_ORG_PER_MONTH:-300}
+  Smtp__Host: ${SMTP_HOST:-}
+  Smtp__Poort: ${SMTP_PORT:-587}
+  Smtp__Gebruiker: ${SMTP_USER:-}
+  Smtp__Wachtwoord: ${SMTP_PASSWORD:-}
+  Smtp__Afzender: ${MAIL_FROM:-Werfboek <noreply@werfboek.be>}
+  Peppol__Provider: ${PEPPOL_PROVIDER:-}
+  Peppol__ApiKey: ${PEPPOL_API_KEY:-}
+  Peppol__Sandbox: ${PEPPOL_SANDBOX:-true}
+  TZ: Europe/Brussels
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: werfboek
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:?}
+      DB_MIGRATOR_PASSWORD: ${DB_MIGRATOR_PASSWORD:?}
+      TZ: Europe/Brussels
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d werfboek"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [intern]
+
+  # Eenmalige container: voert de EF Core-migraties uit, met een eigen databasegebruiker.
+  migrate:
+    image: ${REGISTRY:-ghcr.io/glennclaes}/werfboek-migrate:${WERFBOEK_VERSIE:?}
+    profiles: [migrate]
+    restart: "no"
+    environment:
+      MIGRATIE_CONNECTIE: "Host=postgres;Database=werfboek;Username=werfboek_migrator;Password=${DB_MIGRATOR_PASSWORD:?}"
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [intern]
+
+  api:
+    image: ${REGISTRY:-ghcr.io/glennclaes}/werfboek-api:${WERFBOEK_VERSIE:?}
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      ASPNETCORE_HTTP_PORTS: "8080"
+      ForwardedHeaders__Vertrouwd: "true"
+    volumes:
+      - bestanden:/data/bestanden
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [intern]
+
+  worker:
+    image: ${REGISTRY:-ghcr.io/glennclaes}/werfboek-worker:${WERFBOEK_VERSIE:?}
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+    volumes:
+      - bestanden:/data/bestanden
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [intern]
+
+  # Caddy met de gebouwde React-app; stuurt /api door naar de api.
+  web:
+    image: ${REGISTRY:-ghcr.io/glennclaes}/werfboek-web:${WERFBOEK_VERSIE:?}
+    restart: unless-stopped
+    ports:
+      # Alleen lokaal op de VM (voor health checks en rooktests). Van buitenaf: via cloudflared.
+      - "127.0.0.1:${WEB_POORT_LOKAAL:-8080}:80"
+    depends_on: [api]
+    networks: [intern]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: [tunnel]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on: [web]
+    networks: [intern]
+    # In Cloudflare: public hostname (werfboek.be of test.werfboek.be) → http://web:80
+
+volumes:
+  pgdata:
+    name: werfboek_pgdata
+  bestanden:
+    name: werfboek_bestanden
+
+networks:
+  intern:

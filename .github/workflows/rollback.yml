@@ -1,0 +1,35 @@
+# Werfboek – met de hand terugrollen naar de vorige versie, vanuit GitHub (ook op je gsm).
+# Actions → rollback → Run workflow → kies test of prod.
+
+name: rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      omgeving:
+        description: "Welke omgeving?"
+        type: choice
+        options: [prod, test]
+        required: true
+
+concurrency: deploy-${{ inputs.omgeving }}
+
+permissions:
+  contents: read
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    env:
+      OMGEVING: ${{ inputs.omgeving }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: Terugrollen
+        run: ./scripts/remote.sh "werfboek-$OMGEVING" deploy "$GITHUB_SHA" "$OMGEVING" --rollback
+      - name: Status
+        run: ./scripts/remote.sh "werfboek-$OMGEVING" deploy "$GITHUB_SHA" "$OMGEVING" --status

@@ -1,0 +1,7 @@
+# Kopieer naar terraform.tfvars (staat in .gitignore) en vul in.
+# API-token: Proxmox → Datacenter → Permissions → API Tokens → Add (gebruiker root@pam, zonder "Privilege Separation").
+proxmox_url       = "https://192.168.1.10:8006/"
+proxmox_api_token = "root@pam!tofu=00000000-0000-0000-0000-000000000000"
+# node    = "pve"
+# storage = "local-lvm"
+# gateway = "192.168.1.1"

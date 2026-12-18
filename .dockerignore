@@ -1,0 +1,14 @@
+.git
+.github
+artifacts
+docs
+**/bin
+**/obj
+**/node_modules
+frontend/dist
+frontend/coverage
+frontend/playwright-report
+frontend/test-results
+backend/tests
+**/*.env
+!deploy/env/dev.env

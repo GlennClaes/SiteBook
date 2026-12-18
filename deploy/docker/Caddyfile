@@ -1,0 +1,49 @@
+# Caddy in het web-image: serveert de React-app en stuurt /api door naar de backend.
+# https wordt afgehandeld door Cloudflare; hier enkel http op poort 80 binnen Docker.
+{
+	admin off
+	auto_https off
+	servers {
+		trusted_proxies static private_ranges
+	}
+}
+
+:80 {
+	encode zstd gzip
+
+	request_body /api/* {
+		max_size 25MB
+	}
+
+	handle /api/* {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		root * /srv
+
+		@onveranderlijk path /assets/*
+		header @onveranderlijk Cache-Control "public, max-age=31536000, immutable"
+
+		@nooitcachen path /index.html /sw.js /registerSW.js /manifest.webmanifest /
+		header @nooitcachen Cache-Control "no-cache"
+
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(self), camera=(self)"
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

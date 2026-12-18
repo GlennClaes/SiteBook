@@ -1,0 +1,57 @@
+# Aanvulling voor lokaal ontwikkelen en voor de e2e-tests in CI.
+# Gebruik via ./scripts/dev.sh — bouwt de images uit je eigen code.
+
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  migrate:
+    image: werfboek-migrate:dev
+    build:
+      context: ..
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: migrate
+
+  api:
+    image: werfboek-api:dev
+    build:
+      context: ..
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: api
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Smtp__Host: mailpit
+      Smtp__Poort: "1025"
+      Claude__Fake: "true"   # geen echte Claude-aanroepen in dev/CI tenzij je dit op false zet
+
+  worker:
+    image: werfboek-worker:dev
+    build:
+      context: ..
+      dockerfile: deploy/docker/backend.Dockerfile
+      target: worker
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Smtp__Host: mailpit
+      Smtp__Poort: "1025"
+      Claude__Fake: "true"
+
+  web:
+    image: werfboek-web:dev
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+
+  # Vangt alle uitgaande mails op: http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"
+    networks: [intern]
+
+volumes:
+  pgdata:
+    name: werfboek_dev_pgdata
+  bestanden:
+    name: werfboek_dev_bestanden

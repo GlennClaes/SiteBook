@@ -1,0 +1,9 @@
+artifacts/
+
+# OpenTofu: state en wachtwoorden nooit in Git
+deploy/tofu/.terraform/
+deploy/tofu/*.tfstate*
+deploy/tofu/terraform.tfvars
+
+# graphify: lokaal, gratis opnieuw op te bouwen met "graphify update ."
+graphify-out/
