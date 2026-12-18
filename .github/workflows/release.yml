@@ -1,0 +1,68 @@
+# Werfboek – release naar productie
+# Start wanneer je een tag vX.Y.Z pusht (via ./scripts/release.sh).
+# Er wordt NIETS opnieuw gebouwd: exact het image dat op test draaide, krijgt de versietag.
+
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+concurrency: deploy-prod
+
+permissions:
+  contents: write   # voor de GitHub-release met wijzigingen
+
+env:
+  REGISTRY: ghcr.io/${{ github.repository_owner }}
+
+jobs:
+  hertag:
+    name: Controleren en images hertaggen
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      sha: ${{ steps.sha.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: sha
+        run: echo "sha=$(git rev-parse --short=12 "${GITHUB_REF_NAME}^{commit}")" >> "$GITHUB_OUTPUT"
+      - name: Tag moet op main staan
+        run: git merge-base --is-ancestor "${{ steps.sha.outputs.sha }}" origin/main
+      - name: Images van ${{ steps.sha.outputs.sha }} → ${{ github.ref_name }}
+        run: ./scripts/build-images.sh --hertag "${{ steps.sha.outputs.sha }}" "${GITHUB_REF_NAME}"
+
+  deploy-prod:
+    name: Uitrollen naar productie
+    needs: [hertag]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+      - name: deploy.sh prod (back-up → migratie → start → rooktest → bij fout terugrollen)
+        run: ./scripts/remote.sh werfboek-prod deploy "$GITHUB_SHA" prod "${GITHUB_REF_NAME}"
+
+  github-release:
+    name: GitHub-release met wijzigingen
+    needs: [deploy-prod]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: gh release create "${GITHUB_REF_NAME}" --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
