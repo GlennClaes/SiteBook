@@ -45,7 +45,7 @@ jobs:
         with:
           global-json-file: backend/global.json
       - run: ./scripts/test.sh backend
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: backend-testresultaten
@@ -87,7 +87,7 @@ jobs:
         env:
           WB_JA: "1"
         run: ./scripts/dev.sh reset
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: playwright-rapport
