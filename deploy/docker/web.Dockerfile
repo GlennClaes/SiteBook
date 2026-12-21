@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # React-app bouwen en serveren met Caddy. Bouwcontext: de hoofdmap van de repository.
 
-FROM node:22-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
